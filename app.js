@@ -77,7 +77,7 @@ function viewInv(){
   const makeable = RECIPES.filter(r => check(r, its).ok).length;
   const out = groupOrder(tracked).map(([g, label, list]) => `<div class="group-title">${label} · ${list.length}</div><div class="shelf">${list.map(it => {
     const lv = bottleLevel(it), ppm = perMl(it.price, it.volume);
-    return `<button class="bottle" data-edit="${esc(it.id)}"><span class="kind">${esc(kindLabel(it.kind))}${it.abv ? ` · ${esc(it.abv)}%` : ""}</span><b>${esc(it.name)}</b>
+    return `<button class="bottle" data-edit="${esc(it.id)}"><span class="kind">${esc(kindLabel(it.kind))}${it.abv ? ` · ${esc(it.abv)}%` : ""}</span><b>${esc(it.name)}</b>${it.note ? `<span class="bnote">${esc(it.note)}</span>` : ""}
       <div class="level ${lv < .15 ? "low" : ""}"><i style="width:${lv * 100}%"></i></div>
       <span class="meta"><span class="num">${Math.round(it.remaining || 0)} / ${it.volume}ml</span><span>${ppm ? `한 잔 ${won(ppm * SHOT)}` : ""}</span></span></button>`;
   }).join("")}</div>`).join("");
@@ -240,6 +240,7 @@ function renderModal(){
       ${tracked ? `<div class="field"><label class="label" for="it-vol">용량(ml)</label><input id="it-vol" inputmode="numeric" value="${d.volume || ""}"></div>
       <div class="field"><label class="label" for="it-abv">도수(%)</label><input id="it-abv" inputmode="decimal" value="${esc(d.abv)}"></div>` : ""}
     </div>
+    <div class="field"><label class="label" for="it-note">메모</label><input id="it-note" value="${esc(d.note || "")}" placeholder="예: 선물 받은 것, 하이볼용" maxlength="60"></div>
     ${tracked ? `<div class="field"><label class="label" for="it-rem">남은 양 <b id="remOut" style="color:var(--amber-2)">${Math.round(d.remaining || 0)}ml (${Math.round(bottleLevel(d) * 100)}%)</b></label><input type="range" class="slider" id="it-rem" min="0" max="${d.volume || 700}" step="5" value="${d.remaining || 0}"><div class="row">${[1, .75, .5, .25, 0].map(f => `<button class="btn sm" type="button" data-lvl="${f}">${f === 1 ? "가득" : f === 0 ? "다 씀" : f * 100 + "%"}</button>`).join("")}</div></div>`
       : `<label class="switch" for="it-have"><input type="checkbox" id="it-have" ${d.have !== false ? "checked" : ""}><span>지금 있어요</span></label>`}
     ${tracked ? `<div class="sheet" style="background:var(--sunk);box-shadow:none;display:grid;gap:10px"><div class="row" style="justify-content:space-between"><b>구매 기록</b>${ppm ? `<span class="note">ml당 ${ppm.toFixed(1)}원 · 한 잔 ${won(ppm * SHOT)}</span>` : ""}</div>
@@ -262,7 +263,7 @@ function openWish(id, kind){
 }
 function readItemForm(){
   const d = MOD.d;
-  d.kind = $("#it-kind").value; d.name = $("#it-name").value.trim();
+  d.kind = $("#it-kind").value; d.name = $("#it-name").value.trim(); if ($("#it-note")) d.note = $("#it-note").value.trim();
   if (isTracked(d.kind)) {
     if ($("#it-vol")) d.volume = parseAmt($("#it-vol").value) || KINDS[d.kind][2];
     if ($("#it-abv")) d.abv = $("#it-abv").value.trim();
