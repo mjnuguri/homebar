@@ -33,7 +33,7 @@ async function pull(){
   if (!sb || !S.user || !navigator.onLine) return;
   const { data, error } = await sb.from("homebar").select("data").maybeSingle();
   if (error) { S.status = "error"; S.err = /relation|does not exist|schema cache/i.test(error.message) ? "서버에 homebar 테이블이 아직 없어요 (설정 참고)" : error.message; paintSync(); return; }
-  if (data && !S.pending) { S.data = Object.assign(blank(), data.data); persist(); render(); }
+  if (data && !S.pending) { S.data = Object.assign(blank(), data.data); if (migrate()) save(); persist(); render(); }
   else if (!data || S.pending) { S.pending = true; flush(); }
   S.status = "ok"; paintSync();
 }
@@ -77,7 +77,7 @@ function viewInv(){
   const makeable = RECIPES.filter(r => check(r, its).ok).length;
   const out = groupOrder(tracked).map(([g, label, list]) => `<div class="group-title">${label} · ${list.length}</div><div class="shelf">${list.map(it => {
     const lv = bottleLevel(it), ppm = perMl(it.price, it.volume);
-    return `<button class="bottle" data-edit="${esc(it.id)}"><span class="kind">${esc(kindLabel(it.kind))}${it.abv ? ` · ${esc(it.abv)}%` : ""}</span><b>${esc(it.name)}</b>${it.note ? `<span class="bnote">${esc(it.note)}</span>` : ""}
+    return `<button class="bottle" data-edit="${esc(it.id)}"><span class="kind">${esc(kindLabel(it.kind))}${it.abv ? ` · ${esc(it.abv)}%` : ""}</span><b>${esc(it.name)}</b>${itemRating(it) ? `<span class="bstar">${starStr(itemRating(it))}</span>` : ""}${(it.flavors || []).length ? `<span class="bflv">${esc(it.flavors.slice(0, 3).join(" · "))}</span>` : ""}${it.note ? `<span class="bnote">${esc(it.note)}</span>` : ""}
       <div class="level ${lv < .15 ? "low" : ""}"><i style="width:${lv * 100}%"></i></div>
       <span class="meta"><span class="num">${Math.round(it.remaining || 0)} / ${it.volume}ml</span><span>${ppm ? `한 잔 ${won(ppm * SHOT)}` : ""}</span></span></button>`;
   }).join("")}</div>`).join("");
@@ -99,17 +99,19 @@ function recipeCard(r, its){
     return `<li class="${miss ? "miss" : g.opt ? "opt" : ""}"><span>${esc(kindLabel(g.k))}${use && use.sub ? ` <span class="note">→ ${esc(kindLabel(use.sub))}로 대체</span>` : ""}${g.note ? ` <span class="note">${esc(g.note)}</span>` : ""}${miss ? " · 없음" : g.opt && !use ? " · 선택" : ""} ${pickSel}</span><span class="ml">${g.ml ? g.ml + "ml" : ""}</span></li>`;
   }).join("");
   const cost = c.ok ? c.uses.reduce((a, u) => { const it = its.find(x => x.id === (S.pick[r.id + "|" + u.k] || u.items[0].id)) || u.items[0]; const p = perMl(it.price, it.volume); return a + (p && u.ml ? p * u.ml : 0); }, 0) : 0;
-  return `<article class="rcard"><header><div><h3>${esc(r.name)}</h3><div class="en">${esc(r.en)} · ${esc(r.glass)}</div></div>${c.ok ? `<span class="pill ok">만들 수 있어요</span>` : c.missing.length === 1 ? `<span class="pill warn">${esc(c.missing[0].label)}만 있으면</span>` : `<span class="pill bad">${c.missing.length}개 부족</span>`}</header>
+  return `<article class="rcard"><header><div><h3>${esc(r.name)}</h3><div class="en">${esc(r.en)} · ${esc(r.glass)}${recipeRating(r.id) ? ` · <b class="rstar">${starStr(recipeRating(r.id))}</b>` : ""}</div></div>${c.ok ? `<span class="pill ok">만들 수 있어요</span>` : c.missing.length === 1 ? `<span class="pill warn">${esc(c.missing[0].label)}만 있으면</span>` : `<span class="pill bad">${c.missing.length}개 부족</span>`}</header>
     <ul class="ings">${ingHtml}</ul><p class="method">${esc(r.method)}</p>
     <div class="row" style="justify-content:space-between"><div class="tags">${r.tags.slice(0, 3).map(t => `<span>${esc(t)}</span>`).join("")}</div>${c.ok ? `<span class="row">${cost ? `<span class="note">한 잔 약 ${won(cost)}</span>` : ""}<button class="btn sm primary" data-make="${esc(r.id)}">만들었어요</button></span>` : ""}</div></article>`;
 }
 function viewRec(){
   const its = items();
-  const scored = RECIPES.map(r => ({ r, c: check(r, its), s: score(r, S.mood, S.food) }));
+  const scored = RECIPES.map(r => ({ r, c: check(r, its), s: score(r, S.mood, S.food) + (recipeRating(r.id) || 0) * 0.4 }));
   const can = scored.filter(x => x.c.ok).sort((a, b) => b.s - a.s);
   const one = scored.filter(x => x.c.missing.length === 1).sort((a, b) => b.s - a.s).slice(0, 6);
-  const top = S.mood || S.food ? can.filter(x => x.s > 0) : can;
-  return `<h1>오늘 뭐 마실까</h1><p class="lead">기분이나 안주를 고르면 지금 있는 재료로 만들 수 있는 것만 골라줘요.</p>
+  const top = S.mood || S.food ? can.filter(x => score(x.r, S.mood, S.food) > 0) : can;
+  const neat = items().filter(i => NEAT_KINDS.includes(i.kind) && (i.remaining || 0) > 0 && (!S.flv || (i.flavors || []).includes(S.flv))).sort((a, b) => (itemRating(b) || 0) - (itemRating(a) || 0) || (b.remaining || 0) - (a.remaining || 0)).slice(0, 8);
+  const hist = (S.data.history || []).slice(-8).reverse();
+  return `<div class="row" style="justify-content:space-between;align-items:flex-end"><div><h1>오늘 뭐 마실까</h1><p class="lead" style="margin-bottom:12px">기분이나 안주를 고르면 지금 있는 재료로 만들 수 있는 것만 골라줘요.</p></div><button class="btn" data-act="menu" style="margin-bottom:14px">🍹 손님 메뉴판</button></div>
     <section class="sheet grid">
       <div><div class="label" style="margin-bottom:8px">기분</div><div class="chips">${MOODS.map(m => `<button data-mood="${esc(m)}" aria-pressed="${S.mood === m}">${esc(m)}</button>`).join("")}</div></div>
       <div><div class="label" style="margin-bottom:8px">안주</div><div class="chips">${FOODS.map(f => `<button data-food="${esc(f)}" aria-pressed="${S.food === f}">${esc(f)}</button>`).join("")}</div></div>
@@ -122,7 +124,12 @@ function viewRec(){
     </section>
     <h2 style="margin-top:22px">${S.mood || S.food ? "딱 맞는 것" : "지금 만들 수 있어요"} <small>${top.length}개</small></h2>
     ${top.length ? `<div class="recipes">${top.map(x => recipeCard(x.r, its)).join("")}</div>` : `<section class="sheet empty"><strong>${its.length ? "조건에 맞는 칵테일이 없어요" : "재고를 먼저 등록해 주세요"}</strong>${its.length ? "다른 기분·안주를 고르거나 AI 바텐더에게 물어보세요." : ""}</section>`}
-    ${one.length ? `<h2 style="margin-top:22px">하나만 사면 돼요 <small>장보기 참고</small></h2><div class="recipes">${one.map(x => recipeCard(x.r, its)).join("")}</div>` : ""}`;
+    ${one.length ? `<h2 style="margin-top:22px">하나만 사면 돼요 <small>장보기 참고</small></h2><div class="recipes">${one.map(x => recipeCard(x.r, its)).join("")}</div>` : ""}
+    <h2 style="margin-top:22px">니트로 한 잔 <small>맛으로 고르기</small></h2>
+    <section class="sheet grid"><div class="chips">${FLAVORS.map(f => `<button data-flv="${esc(f)}" aria-pressed="${S.flv === f}">${esc(f)}</button>`).join("")}</div>
+      ${neat.length ? `<div class="neat">${neat.map(i => `<button class="neat-row" data-edit="${esc(i.id)}"><span><b>${esc(i.name)}</b> <span class="note">${esc(kindLabel(i.kind))}${(i.flavors || []).length ? " · " + esc(i.flavors.join(", ")) : ""}</span></span><span class="num">${itemRating(i) ? `<b class="rstar">${starStr(itemRating(i))}</b> ` : ""}<span class="note">${Math.round(i.remaining)}ml</span></span></button>`).join("")}</div>` : `<p class="note" style="margin:0">${S.flv ? `'${esc(S.flv)}' 태그가 붙은 술이 없어요. 병을 눌러 맛 태그를 달아 주세요.` : "술이 없어요."}</p>`}
+    </section>
+    ${hist.length ? `<h2 style="margin-top:22px">최근 마신 것 <small>별점은 추천 순서에 반영돼요</small></h2><section class="sheet">${hist.map(h => `<div class="purch"><span>${esc(h.date.slice(5).replace("-", "."))} · <b>${esc(h.name)}</b>${h.note ? ` <span class="note">${esc(h.note)}</span>` : ""}</span><span class="rstar">${h.rating ? "★".repeat(h.rating) : `<button class="btn sm" data-rate="${esc(h.hid || "")}">별점 주기</button>`}</span></div>`).join("")}</section>` : ""}`;
 }
 function viewBook(){
   const its = items(), q = S.q.trim().toLowerCase();
@@ -144,7 +151,15 @@ function viewPrice(){
     const ppm = last ? last.ppm : perMl(i.price, i.volume);
     return { i, ppm, best, last, n: ps.length };
   }).sort((a, b) => (a.ppm || 0) - (b.ppm || 0));
+  const barPrice = S.data.barPrice || 12000;
+  const histM = (S.data.history || []).filter(h => h.date.startsWith(m)), homeCost = histM.reduce((a, h) => a + (h.cost || 0), 0);
+  const costed = histM.filter(h => h.cost), avgCost = costed.length ? homeCost / costed.length : null;
+  const saved = histM.length * barPrice - homeCost;
   return `<h1>가격</h1><p class="lead">구매 기록으로 ml당 가격을 계산해서, 다음에 살 때 비교 기준으로 써요.</p>
+    <section class="sheet report"><h2>이번 달 술값 리포트 <small>${Number(m.slice(5))}월</small></h2>
+      <div class="rep-grid"><div><span class="note">술 산 돈</span><b class="num">${won(sumM)}</b></div><div><span class="note">홈바에서 마신 잔</span><b class="num">${histM.length}잔</b></div><div><span class="note">한 잔 평균 원가</span><b class="num">${avgCost ? won(avgCost) : "—"}</b></div><div class="hl"><span class="note">밖에서 마셨다면 아낀 돈</span><b class="num">${won(Math.max(0, saved))}</b></div></div>
+      <div class="ai-ask" style="margin-top:12px"><span class="note" style="align-self:center;white-space:nowrap">바 한 잔 기준</span><input id="bar-price" inputmode="numeric" value="${barPrice.toLocaleString("ko-KR")}" style="max-width:120px"><button class="btn sm" data-act="barPrice">적용</button></div>
+      <p class="note" style="margin:8px 0 0">'만들었어요'를 누른 잔이 기록돼요. 원가는 병 가격을 넣은 술만 계산돼요.${S.user && S.data.money.enabled ? " 술 구매는 Money📖 가계부에도 지출로 들어가요." : ""}</p></section>
     <div class="grid g2"><section class="sheet stat"><span class="note">이번 달 술값</span><b class="num">${won(sumM)}</b></section><section class="sheet stat"><span class="note">${y}년 술값</span><b class="num">${won(sumY)}</b></section></div>
     <section class="sheet" style="margin-top:14px"><h2>병별 단가 <small>한 잔 = ${SHOT}ml</small></h2>
     ${rows.length ? `<div class="tablewrap"><table><thead><tr><th>술</th><th class="n">ml당</th><th class="n">한 잔</th><th class="n">최저가 기록</th></tr></thead><tbody>${rows.map(({ i, ppm, best, n }) => `<tr data-edit="${esc(i.id)}" style="cursor:pointer"><td><b>${esc(i.name)}</b><div class="note">${esc(kindLabel(i.kind))} · ${i.volume}ml · 구매 ${n}번</div></td><td class="n num">${ppm ? ppm.toFixed(1) + "원" : "—"}</td><td class="n num">${ppm ? won(ppm * SHOT) : "—"}</td><td class="n">${best ? `<span class="num">${won(best.price)}</span><div class="note">${esc(best.store || "")} ${esc(best.date.slice(2).replace(/-/g, "."))}</div>` : "—"}</td></tr>`).join("")}</tbody></table></div>`
@@ -153,6 +168,20 @@ function viewPrice(){
     <p class="note">다음에 살 때 이 표의 'ml당' 가격보다 싸면 이득이에요. 용량이 달라도(700ml·1L) ml당으로 바로 비교할 수 있어요.</p>`;
 }
 const wishes = () => (S.data.wishlist = S.data.wishlist || []);
+// ---- 별점·맛 태그 ----
+const FLAVORS = ["스모키", "셰리", "버번·바닐라", "과일", "꽃·허브", "스파이시", "부드러움", "진함·강함"];
+const FLAVOR_GUESS = [[/라프로익|라가불린|아드벡|탈리스커|보모어|더블블랙|피트|스모키/, ["스모키", "진함·강함"]], [/셰리|쉐리|글렌드로낙|맥캘란|발렌타인 2|윈저|골드론/, ["셰리", "부드러움"]], [/버번|짐빔|와일드터키|에반|엔젤스|메이커스|버팔로|bourbon/i, ["버번·바닐라"]], [/와일드터키 101|101/, ["진함·강함", "스파이시"]], [/그린|글렌그란트|글렌피딕|그란츠|트리플우드/, ["과일"]], [/제임슨|산토리|골든블루|블론드|블렌드|하이볼/, ["부드러움"]], [/골드리저브|블랙루비|21년|시바스|듀어스|조니워커 블랙/, ["부드러움", "과일"]], [/레드|티처스|커티삭|스코티시/, ["스파이시"]], [/생 제르망|엘더/, ["꽃·허브"]], [/화요|안동|만월/, ["진함·강함"]], [/코냑|브랜디/, ["과일", "부드러움"]]];
+function guessFlavors(it){ const out = new Set(); for (const [re, f] of FLAVOR_GUESS) if (re.test(it.name || "")) f.forEach(x => out.add(x)); return [...out]; }
+function migrate(){
+  let changed = false;
+  for (const it of items()) if (!it.flavors && ["whisky", "brandy", "korean_soju", "tequila", "rum", "gin", "elderflower"].includes(it.kind)) { it.flavors = guessFlavors(it); changed = true; }
+  return changed;
+}
+const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+const recipeRating = id => avg((S.data.history || []).filter(h => h.id === id && h.rating).map(h => h.rating));
+const itemRating = it => avg((it.notes || []).filter(n => n.rating).map(n => n.rating));
+const starStr = r => r ? `★${r.toFixed(1)}` : "";
+const NEAT_KINDS = ["whisky", "brandy", "korean_soju", "tequila", "rum", "trad", "baijiu", "umeshu", "liqueur"];
 function lowestPerMl(kind, name){
   const ps = items().filter(i => i.kind === kind && (!name || i.name === name)).flatMap(i => (i.purchases || []).map(p => perMl(p.price, p.volume))).filter(Boolean);
   return ps.length ? Math.min(...ps) : null;
@@ -168,6 +197,7 @@ function viewWish(){
       const tppm = w.target && w.volume ? w.target / w.volume : null;
       return `<article class="rcard wish"><header><div><h3>${esc(w.name || kindLabel(w.kind))}</h3><div class="en">${esc(kindLabel(w.kind))}${w.volume ? ` · ${w.volume}ml` : ""}</div></div><span class="stars" title="우선순위">${stars(w.priority || 1)}</span></header>
         ${w.target ? `<div class="row" style="justify-content:space-between"><span class="note">목표가</span><b class="num">${won(w.target)}${tppm ? ` <span class="note">(ml당 ${tppm.toFixed(1)}원)</span>` : ""}</b></div>` : ""}
+        ${(w.prices || []).length ? (() => { const lo = w.prices.reduce((a, p) => !a || p.price < a.price ? p : a, null); return `<div class="row" style="justify-content:space-between"><span class="note">본 최저가 · ${esc(lo.store || "")}</span><b class="num">${won(lo.price)} ${w.target && lo.price <= w.target ? `<span class="pill ok">목표가 이하 발견!</span>` : ""}</b></div>`; })() : ""}
         ${low ? `<div class="note">지금까지 산 ${esc(kindLabel(w.kind))} 최저 ml당 ${low.toFixed(1)}원${tppm ? (tppm <= low ? " · 목표가가 더 싸요 👍" : " · 예전보다 비싸요") : ""}</div>` : ""}
         ${w.store || w.note ? `<div class="note">${esc([w.store, w.note].filter(Boolean).join(" · "))}</div>` : ""}
         <div class="unlock ${un.length ? "" : "none"}">${un.length ? `사면 <b>${un.length}개</b> 새로 만들 수 있어요: ${esc(un.slice(0, 6).map(r => r.name).join(", "))}${un.length > 6 ? " 외" : ""}` : "새로 열리는 레시피는 없어요 (그대로 마시기 좋은 술)"}</div>
@@ -198,6 +228,28 @@ function openItem(id){
 function renderModal(){
   const root = $("#modalRoot");
   if (!MOD) { root.innerHTML = ""; return; }
+  if (MOD.type === "rate") {
+    root.innerHTML = `<div class="modal" data-act="close"><div class="box" role="dialog" aria-label="별점">
+      <b style="font-size:17px">${esc(MOD.name)} 어땠어요?</b>
+      <div class="stars-in big">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-star="${n}" class="${MOD.rating >= n ? "on" : ""}" aria-label="${n}점">★</button>`).join("")}</div>
+      <div class="field"><input id="rt-memo" placeholder="한 줄 메모 (예: 탄산 더 많이, 레몬 추가)" maxlength="80"></div>
+      <div class="row" style="justify-content:space-between"><button class="btn" data-act="close">건너뛰기</button><button class="btn primary" data-act="rateSave">저장</button></div>
+    </div></div>`;
+    return;
+  }
+  if (MOD.type === "menu") {
+    const its = items(), can = RECIPES.filter(r => check(r, its).ok).sort((a, b) => (recipeRating(b.id) || 0) - (recipeRating(a.id) || 0));
+    const groups = [["하이볼", can.filter(r => r.tags.includes("하이볼"))], ["칵테일", can.filter(r => !r.tags.includes("하이볼"))]];
+    const sel = MOD.sel ? RECIPES.find(r => r.id === MOD.sel) : null;
+    root.innerHTML = `<div class="menu-full"><div class="menu-box">
+      <div class="row" style="justify-content:space-between"><div><div class="menu-brand">Home Bar🍸</div><div class="note">오늘의 메뉴 · ${can.length}가지</div></div><button class="btn sm" data-act="close">닫기</button></div>
+      ${sel ? `<div class="menu-detail"><button class="btn sm" data-menusel="">‹ 메뉴</button><h2 class="menu-title">${esc(sel.name)}</h2><div class="note">${esc(sel.en)} · ${esc(sel.glass)}</div>
+        <ul class="menu-ings">${sel.ings.filter(g => !g.opt || check(sel, its).uses.some(u => u.k === g.k)).map(g => `<li><span>${esc(kindLabel(g.k))}${g.note ? ` <small>${esc(g.note)}</small>` : ""}</span><b>${g.ml ? g.ml + "ml" : ""}</b></li>`).join("")}</ul>
+        <p class="menu-method">${esc(sel.method)}</p><div class="tags">${sel.tags.map(t => `<span>${esc(t)}</span>`).join("")}</div></div>`
+      : groups.filter(g => g[1].length).map(([label, list]) => `<div class="menu-sec">${label}</div>${list.map(r => `<button class="menu-item" data-menusel="${esc(r.id)}"><span><b>${esc(r.name)}</b><small>${esc(r.ings.filter(g => g.ml).map(g => kindLabel(g.k)).join(" · "))}</small></span><span>${r.tags.filter(t => t !== "하이볼").slice(0, 2).map(t => `<i>${esc(t)}</i>`).join("")}</span></button>`).join("")}`).join("")}
+    </div></div>`;
+    return;
+  }
   if (MOD.type === "wish") {
     const w = MOD.d, un = unlocks(w.kind, items());
     root.innerHTML = `<div class="modal" data-act="close"><div class="box" role="dialog" aria-label="위시리스트">
@@ -210,6 +262,9 @@ function renderModal(){
         <div class="field"><label class="label" for="ws-store">어디서 살까</label><input id="ws-store" value="${esc(w.store || "")}" placeholder="예: 면세점, 트레이더스" maxlength="30"></div>
         <div class="field"><label class="label" for="ws-note">메모</label><input id="ws-note" value="${esc(w.note || "")}" placeholder="예: 하이볼용, 선물용" maxlength="60"></div>
       </div>
+      <div class="sheet" style="background:var(--sunk);box-shadow:none;display:grid;gap:8px"><b>본 가격 기록</b>
+        ${(w.prices || []).slice().reverse().map(p => `<div class="purch"><span>${esc(p.date.slice(2).replace(/-/g, "."))} · ${esc(p.store || "")}</span><span class="num">${won(p.price)}${w.target && p.price <= w.target ? ` <span class="pill ok">목표가 이하</span>` : ""}</span></div>`).join("") || `<p class="note" style="margin:0">마트·면세점에서 본 가격을 적어두면 최저가를 비교해요.</p>`}
+        <div class="ai-ask"><input id="wp-price" inputmode="numeric" placeholder="본 가격" style="max-width:130px"><input id="wp-store" placeholder="어디서 (예: 면세점)"><button class="btn sm" type="button" data-act="wishPriceAdd">기록</button></div></div>
       <div class="field"><span class="label">우선순위</span><div class="chips">${[[3, "꼭 사기 ★★★"], [2, "사고 싶음 ★★"], [1, "언젠가 ★"]].map(([n, l]) => `<button type="button" data-wprio="${n}" aria-pressed="${(w.priority || 1) === n}">${l}</button>`).join("")}</div></div>
       <p class="note" style="margin:0">${un.length ? `사면 새로 만들 수 있는 칵테일 ${un.length}개: ${esc(un.slice(0, 8).map(r => r.name).join(", "))}` : "이 종류를 사도 새로 열리는 레시피는 없어요."}</p>
       <div class="row" style="justify-content:space-between">${MOD.id ? `<button class="btn danger" data-act="wishDel">삭제</button>` : "<span></span>"}<button class="btn primary" data-act="wishSave" style="min-width:120px">저장</button></div>
@@ -240,6 +295,11 @@ function renderModal(){
       ${tracked ? `<div class="field"><label class="label" for="it-vol">용량(ml)</label><input id="it-vol" inputmode="numeric" value="${d.volume || ""}"></div>
       <div class="field"><label class="label" for="it-abv">도수(%)</label><input id="it-abv" inputmode="decimal" value="${esc(d.abv)}"></div>` : ""}
     </div>
+    ${NEAT_KINDS.includes(d.kind) ? `<div class="field"><span class="label">맛 태그</span><div class="chips">${FLAVORS.map(f => `<button type="button" data-flvt="${esc(f)}" aria-pressed="${(d.flavors || []).includes(f)}">${esc(f)}</button>`).join("")}</div></div>` : ""}
+    ${tracked ? `<div class="sheet" style="background:var(--sunk);box-shadow:none;display:grid;gap:10px"><div class="row" style="justify-content:space-between"><b>시음 노트</b>${itemRating(d) ? `<span class="rstar">${starStr(itemRating(d))}</span>` : ""}</div>
+      ${(d.notes || []).slice().reverse().map(n => `<div class="purch"><span>${esc(n.date.slice(2).replace(/-/g, "."))} ${n.text ? esc(n.text) : ""}</span><span class="rstar">${n.rating ? "★".repeat(n.rating) : ""}</span></div>`).join("")}
+      <div class="stars-in">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-nstar="${n}" class="${(MOD.nstar || 0) >= n ? "on" : ""}" aria-label="${n}점">★</button>`).join("")}</div>
+      <div class="ai-ask"><input id="nt-text" placeholder="예: 니트로 바닐라 향, 하이볼은 탄산 많이" maxlength="120"><button class="btn sm" type="button" data-act="noteAdd">추가</button></div></div>` : ""}
     <div class="field"><label class="label" for="it-note">메모</label><input id="it-note" value="${esc(d.note || "")}" placeholder="예: 선물 받은 것, 하이볼용" maxlength="60"></div>
     ${tracked ? `<div class="field"><label class="label" for="it-rem">남은 양 <b id="remOut" style="color:var(--amber-2)">${Math.round(d.remaining || 0)}ml (${Math.round(bottleLevel(d) * 100)}%)</b></label><input type="range" class="slider" id="it-rem" min="0" max="${d.volume || 700}" step="5" value="${d.remaining || 0}"><div class="row">${[1, .75, .5, .25, 0].map(f => `<button class="btn sm" type="button" data-lvl="${f}">${f === 1 ? "가득" : f === 0 ? "다 씀" : f * 100 + "%"}</button>`).join("")}</div></div>`
       : `<label class="switch" for="it-have"><input type="checkbox" id="it-have" ${d.have !== false ? "checked" : ""}><span>지금 있어요</span></label>`}
@@ -348,12 +408,18 @@ function render(){
 }
 
 document.addEventListener("click", async e => {
-  const b = e.target.closest("[data-act],[data-view],[data-edit],[data-toggle],[data-mood],[data-food],[data-make],[data-lvl],[data-wishedit],[data-wishbuy],[data-wishadd],[data-wprio]");
+  const b = e.target.closest("[data-act],[data-view],[data-edit],[data-toggle],[data-mood],[data-food],[data-make],[data-lvl],[data-wishedit],[data-wishbuy],[data-wishadd],[data-wprio],[data-flv],[data-rate],[data-star],[data-nstar],[data-flvt],[data-menusel]");
   if (!b) return;
   const d = b.dataset;
   if (d.view) { S.view = d.view; render(); window.scrollTo(0, 0); return; }
   if (d.edit) { openItem(d.edit); return; }
   if (d.wishedit) { openWish(d.wishedit); return; }
+  if (d.flv) { S.flv = S.flv === d.flv ? null : d.flv; render(); return; }
+  if (d.rate !== undefined) { const h = (S.data.history || []).find(x => x.hid === d.rate); if (h) { MOD = { type: "rate", hid: h.hid, name: h.name, rating: 0 }; renderModal(); } return; }
+  if (d.star) { MOD.rating = Number(d.star); const memo = $("#rt-memo") ? $("#rt-memo").value : ""; renderModal(); if ($("#rt-memo")) $("#rt-memo").value = memo; return; }
+  if (d.nstar) { readItemForm(); MOD.nstar = Number(d.nstar); const t = $("#nt-text") ? $("#nt-text").value : ""; renderModal(); if ($("#nt-text")) $("#nt-text").value = t; return; }
+  if (d.flvt) { readItemForm(); const f = MOD.d.flavors = MOD.d.flavors || []; const i = f.indexOf(d.flvt); if (i >= 0) f.splice(i, 1); else f.push(d.flvt); renderModal(); return; }
+  if (d.menusel !== undefined) { MOD.sel = d.menusel || null; renderModal(); const bx = document.querySelector(".menu-box"); if (bx) bx.scrollTop = 0; return; }
   if (d.wishadd) { openWish(null, d.wishadd); return; }
   if (d.wprio) { readWishForm(); MOD.d.priority = Number(d.wprio); renderModal(); return; }
   if (d.wishbuy) {
@@ -371,11 +437,19 @@ document.addEventListener("click", async e => {
     const r = RECIPES.find(x => x.id === d.make), c = check(r, items()); if (!c.ok) return;
     const used = [];
     for (const u of c.uses) { const k = u.sub || u.k; if (!isTracked(k) || !u.ml) continue; const it = items().find(x => x.id === (S.pick[r.id + "|" + u.k] || u.items[0].id)) || u.items[0]; it.remaining = Math.max(0, (it.remaining || 0) - u.ml); used.push(`${it.name} ${u.ml}ml`); }
-    S.data.history = [...(S.data.history || []), { date: today(), id: r.id, name: r.name }].slice(-200);
-    render(); save(); toast(`${r.name} 🍸 ${used.length ? used.join(", ") + " 차감" : ""}`); return;
+    const cost = c.uses.reduce((a, u) => { const it = items().find(x => x.id === (S.pick[r.id + "|" + u.k] || u.items[0].id)) || u.items[0]; const p = perMl(it.price, it.volume); return a + (p && u.ml ? p * u.ml : 0); }, 0);
+    const hid = uid();
+    S.data.history = [...(S.data.history || []), { hid, date: today(), id: r.id, name: r.name, cost: Math.round(cost) }].slice(-500);
+    render(); save(); toast(`${r.name} 🍸 ${used.length ? used.join(", ") + " 차감" : ""}`);
+    MOD = { type: "rate", hid, name: r.name, rating: 0 }; renderModal(); return;
   }
   switch (d.act) {
     case "add": openItem(null); break;
+    case "rateSave": { const h = (S.data.history || []).find(x => x.hid === MOD.hid); if (h) { h.rating = MOD.rating || null; h.note = ($("#rt-memo").value || "").trim().slice(0, 80); } MOD = null; renderModal(); render(); save(); break; }
+    case "noteAdd": { readItemForm(); const t = ($("#nt-text").value || "").trim(); if (!MOD.nstar && !t) { toast("별점이나 메모를 남겨 주세요"); break; } MOD.d.notes = [...(MOD.d.notes || []), { date: today(), rating: MOD.nstar || null, text: t.slice(0, 120) }]; MOD.nstar = 0; renderModal(); toast("노트를 추가했어요. 저장을 눌러 주세요"); break; }
+    case "menu": MOD = { type: "menu", sel: null }; renderModal(); break;
+    case "wishPriceAdd": { readWishForm(); const p = parseAmt($("#wp-price").value); if (!p) { toast("본 가격을 입력해 주세요"); break; } MOD.d.prices = [...(MOD.d.prices || []), { date: today(), price: p, store: ($("#wp-store").value || "").trim().slice(0, 30) }]; renderModal(); break; }
+    case "barPrice": { const v = parseAmt($("#bar-price").value); if (v) { S.data.barPrice = v; save(); render(); toast("기준 가격을 바꿨어요"); } break; }
     case "wishNew": openWish(null); break;
     case "wishSave": { readWishForm(); const w = MOD.d; if (!w.name) w.name = kindLabel(w.kind); if (MOD.id) { const i = wishes().findIndex(x => x.id === MOD.id); S.data.wishlist[i] = w; } else wishes().push({ ...w, id: uid() }); MOD = null; renderModal(); render(); save(); toast(`위시리스트에 ${w.name} 담았어요`); break; }
     case "wishDel": S.data.wishlist = wishes().filter(x => x.id !== MOD.id); MOD = null; renderModal(); render(); save(); break;
@@ -423,6 +497,7 @@ window.addEventListener("online", () => { flush(); pull(); });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { pull(); flush(); } });
 
 function boot(){
+  if (migrate()) { S.pending = true; persist(); }
   S.booted = !sb; render();
   if (sb) {
     sb.auth.onAuthStateChange((ev, session) => setTimeout(() => { S.booted = true; if (session && session.user) onLogin(session.user); else { S.user = null; render(); } }, 0));
