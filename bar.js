@@ -6,7 +6,8 @@
 const KINDS = {
   whisky: ["위스키", "spirit", 700, true], gin: ["진", "spirit", 700, true], rum: ["럼", "spirit", 700, true],
   tequila: ["데킬라", "spirit", 700, true], vodka: ["보드카", "spirit", 700, true], brandy: ["브랜디·코냑", "spirit", 700, true],
-  soju: ["소주", "spirit", 360, true],
+  soju: ["소주", "spirit", 360, true], korean_soju: ["증류식 소주(화요·안동소주)", "spirit", 375, true],
+  baijiu: ["백주·고량주", "spirit", 500, true],
   triple_sec: ["트리플섹·쿠앵트로", "liqueur", 700, true], coffee_liqueur: ["커피 리큐어(깔루아)", "liqueur", 700, true],
   campari: ["캄파리", "liqueur", 700, true], aperol: ["아페롤", "liqueur", 700, true],
   sweet_vermouth: ["스위트 베르무트", "liqueur", 750, true], dry_vermouth: ["드라이 베르무트", "liqueur", 750, true],
@@ -15,8 +16,9 @@ const KINDS = {
   bitters: ["비터스(앙고스투라)", "liqueur", 200, false],
   irish_cream: ["아이리시 크림(베일리스)", "liqueur", 700, true], coconut_liqueur: ["코코넛 럼·리큐어(말리부)", "liqueur", 700, true],
   blue_curacao: ["블루 큐라소", "liqueur", 700, true], elderflower: ["엘더플라워 리큐어", "liqueur", 700, true],
-  limoncello: ["리몬첼로", "liqueur", 500, true], umeshu: ["매실주·우메슈", "liqueur", 720, true],
-  beer: ["맥주", "beer", 500, true], makgeolli: ["막걸리", "beer", 750, true], prosecco: ["스파클링 와인", "beer", 750, true], wine: ["와인", "beer", 750, true],
+  limoncello: ["리몬첼로", "liqueur", 500, true], umeshu: ["매실주·자두 리큐어", "liqueur", 720, true],
+  trad: ["전통주·과실주", "liqueur", 375, true], other: ["기타 술", "liqueur", 700, true],
+  beer: ["맥주", "beer", 500, true], makgeolli: ["막걸리", "beer", 750, true], sake: ["청주·사케", "beer", 500, true], prosecco: ["스파클링 와인", "beer", 750, true], wine: ["와인", "beer", 750, true],
   soda: ["탄산수", "mixer", 500, false], tonic: ["토닉워터", "mixer", 300, false], ginger_ale: ["진저에일", "mixer", 250, false],
   ginger_beer: ["진저비어", "mixer", 330, false], cola: ["콜라", "mixer", 500, false], sprite: ["사이다", "mixer", 500, false],
   energy: ["에너지드링크", "mixer", 250, false], orange_juice: ["오렌지주스", "mixer", 1000, false],
@@ -32,7 +34,7 @@ const KINDS = {
 };
 const GROUPS = [["spirit", "증류주"], ["liqueur", "리큐어"], ["beer", "맥주·와인"], ["mixer", "탄산·주스"], ["syrup", "시럽·즙"], ["garnish", "가니쉬"]];
 // 대신 쓸 수 있는 재료 (필요 → 대체 목록)
-const SUBS = { lemon_juice: ["lemon"], lime_juice: ["lime", "lemon_juice", "lemon"], ginger_beer: ["ginger_ale"], syrup: ["sugar", "honey"], honey: ["syrup"], prosecco: ["wine"] };
+const SUBS = { lemon_juice: ["lemon"], lime_juice: ["lime", "lemon_juice", "lemon"], ginger_beer: ["ginger_ale"], syrup: ["sugar", "honey"], honey: ["syrup"], prosecco: ["wine"], soju: ["korean_soju"] };
 
 // 레시피: ings [kind, ml(없으면 0), 메모, 선택(가니쉬 등)]
 const R = (id, name, en, ings, method, glass, tags, pair) => ({ id, name, en, ings: ings.map(([k, ml, note, opt]) => ({ k, ml: ml || 0, note: note || "", opt: !!opt })), method, glass, tags, pair });
@@ -144,11 +146,19 @@ const RECIPES = [
   R("sangria", "간단 상그리아", "Easy Sangria", [["wine", 120], ["orange_juice", 30], ["triple_sec", 15, "", true], ["sprite", 60], ["orange", 0, "과일 조각", true]], "잔에 와인·오렌지주스·트리플섹을 섞고 얼음 → 사이다.", "와인 잔", ["달콤", "파티"], ["피자", "치즈", "과일"]),
   R("spritzer", "와인 스프리처", "Wine Spritzer", [["wine", 90], ["soda", 60]], "얼음 와인잔에 와인 → 탄산수.", "와인 잔", ["상큼", "가볍게"], ["치즈", "회", "과일"]),
   R("kalimotxo", "칼리모초", "Kalimotxo", [["wine", 90], ["cola", 90]], "얼음 잔에 레드 와인 → 콜라 1:1.", "하이볼 잔", ["달콤", "가볍게"], ["피자", "치킨", "삼겹살"]),
+  R("hwayo_tonic", "증류식 소주 토닉", "Korean Soju Tonic", [["korean_soju", 45], ["tonic", 120], ["lemon", 0, "레몬", true]], "얼음 잔에 화요·안동소주 → 토닉, 레몬을 짜 넣어요. 도수가 높으니 45ml만.", "하이볼 잔", ["하이볼", "쌉쌀", "깔끔"], ["회", "삼겹살", "족발", "전"]),
+  R("hwayo_highball", "증류식 소주 하이볼", "Korean Soju Highball", [["korean_soju", 45], ["soda", 135], ["lemon_juice", 10, "", true]], "얼음 잔에 증류식 소주 → 탄산수. 레몬즙을 살짝 더해도 좋아요.", "하이볼 잔", ["하이볼", "깔끔", "가볍게"], ["회", "삼겹살", "족발", "전"]),
+  R("baijiu_highball", "고량주 하이볼", "Baijiu Highball", [["baijiu", 30], ["sprite", 150], ["lemon", 0, "레몬", true]], "얼음 잔에 고량주 → 사이다. 향이 강해서 30ml만.", "하이볼 잔", ["하이볼", "달콤"], ["중식", "튀김", "삼겹살"]),
+  R("plum_soda", "자두·매실 하이볼", "Plum Highball", [["umeshu", 50], ["soda", 120], ["lemon_juice", 5, "", true]], "얼음 잔에 리큐어 → 탄산수.", "하이볼 잔", ["하이볼", "달콤", "가볍게"], ["회", "삼겹살", "과일"]),
+  R("sake_tonic", "사케 토닉", "Sake Tonic", [["sake", 90], ["tonic", 90], ["lemon", 0, "레몬", true]], "얼음 잔에 청주 → 토닉 1:1.", "하이볼 잔", ["하이볼", "깔끔", "가볍게"], ["회", "해산물", "전"]),
+  R("elderflower_highball", "생제르망 하이볼", "St-Germain Highball", [["elderflower", 30], ["whisky", 30], ["soda", 120]], "얼음 잔에 위스키·엘더플라워 → 탄산수. 꽃향 하이볼.", "하이볼 잔", ["하이볼", "달콤", "상큼"], ["회", "치즈", "과일"]),
+  R("elderflower_soda", "생제르망 스프리처", "Elderflower Spritzer", [["elderflower", 30], ["wine", 90, "화이트 와인"], ["soda", 60]], "얼음 와인잔에 화이트 와인·엘더플라워 → 탄산수.", "와인 잔", ["상큼", "달콤", "가볍게"], ["회", "치즈", "과일"]),
+  R("peated_highball", "피트 하이볼", "Smoky Highball", [["whisky", 40, "라프로익 같은 피트 위스키"], ["soda", 140], ["lemon", 0, "레몬 껍질", true]], "얼음 잔에 피트 위스키 → 탄산수를 넉넉히. 레몬 껍질 향을 뿌려요.", "하이볼 잔", ["하이볼", "스모키"], ["삼겹살", "족발", "치즈", "훈제"]),
   R("sidecar", "사이드카", "Sidecar", [["brandy", 50], ["triple_sec", 20], ["lemon_juice", 20]], "얼음과 흔들어 설탕 두른 잔에 걸러요.", "칵테일 잔", ["새콤달콤", "독하게"], ["디저트", "치즈"]),
   R("brandy_tonic", "브랜디 토닉", "Brandy Tonic", [["brandy", 45], ["tonic", 135]], "얼음 잔에 브랜디 → 토닉.", "하이볼 잔", ["하이볼", "쌉쌀"], ["치즈", "족발"]),
 ];
 const MOODS = ["하이볼", "상큼", "달콤", "쌉쌀", "가볍게", "독하게", "부드럽게", "파티", "해장"];
-const FOODS = ["족발", "회", "떡볶이", "치킨", "피자", "삼겹살", "튀김", "전", "타코", "해산물", "과일", "디저트", "치즈"];
+const FOODS = ["족발", "회", "떡볶이", "치킨", "피자", "삼겹살", "튀김", "전", "중식", "타코", "해산물", "과일", "디저트", "치즈"];
 // 위시리스트 재료를 사면 새로 만들 수 있게 되는 레시피
 function unlocks(kind, items) {
   const fake = [...items, { kind, remaining: 9999, have: true }];
