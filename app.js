@@ -1,0 +1,369 @@
+(() => {
+"use strict";
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const won = n => (Math.round(n) || 0).toLocaleString("ko-KR") + "원";
+const pad = n => String(n).padStart(2, "0");
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+const parseAmt = s => Number(String(s).replace(/[^\d]/g, "")) || 0;
+const fmtAmt = s => { const n = parseAmt(s); return n ? n.toLocaleString("ko-KR") : ""; };
+function toast(t){ const el = document.createElement("div"); el.className = "toast"; el.textContent = t; document.body.appendChild(el); setTimeout(() => el.remove(), 2400); }
+const { KINDS, GROUPS, RECIPES, MOODS, FOODS, kindLabel, isTracked, check, score, perMl } = window.HB;
+const SHOT = 45;
+
+// ---------- 저장 (Supabase 한 줄 + 기기 캐시) ----------
+const CFG = window.MONEYBOOK_CONFIG || {};
+const sb = (CFG.supabaseUrl && CFG.supabaseAnonKey && window.supabase) ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true } }) : null;
+const LS = { get(k, d){ try { const v = localStorage.getItem("hb:" + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set(k, v){ try { localStorage.setItem("hb:" + k, JSON.stringify(v)); } catch (e) {} } };
+const blank = () => ({ items: [], history: [], money: { enabled: true, cat: "food", method: "" } });
+const S = { view: "inv", data: LS.get("data", null) || blank(), user: null, local: LS.get("local", false), pending: LS.get("pending", false), status: "", mood: null, food: null, onlyMake: true, q: "", pick: {}, ai: { text: "", busy: false, q: "" }, money: null };
+let saveTimer = null, channel = null;
+function persist(){ LS.set("data", S.data); LS.set("pending", S.pending); }
+function save(){ S.pending = true; persist(); paintSync(); clearTimeout(saveTimer); saveTimer = setTimeout(flush, 500); }
+async function flush(){
+  if (!sb || !S.user || !navigator.onLine || !S.pending) { paintSync(); return; }
+  const snap = JSON.stringify(S.data);
+  const { error } = await sb.from("homebar").upsert({ user_id: S.user.id, data: JSON.parse(snap) });
+  if (error) { S.status = "error"; S.err = error.message; }
+  else { if (JSON.stringify(S.data) === snap) S.pending = false; S.status = "ok"; }
+  persist(); paintSync();
+}
+async function pull(){
+  if (!sb || !S.user || !navigator.onLine) return;
+  const { data, error } = await sb.from("homebar").select("data").maybeSingle();
+  if (error) { S.status = "error"; S.err = /relation|does not exist|schema cache/i.test(error.message) ? "서버에 homebar 테이블이 아직 없어요 (설정 참고)" : error.message; paintSync(); return; }
+  if (data && !S.pending) { S.data = Object.assign(blank(), data.data); persist(); render(); }
+  else if (!data || S.pending) { S.pending = true; flush(); }
+  S.status = "ok"; paintSync();
+}
+function paintSync(){
+  const el = $("#sync"); if (!el) return;
+  const [cls, t] = !sb || S.local ? ["", "이 기기에만 저장"] : !navigator.onLine ? ["pending", "오프라인"] : S.status === "error" ? ["off", "동기화 오류"] : S.pending ? ["pending", "저장 중…"] : ["ok", "동기화됨"];
+  el.innerHTML = `<span class="syncdot ${cls}"></span>`; el.append(t); el.title = S.err || "";
+}
+function onLogin(user){
+  if (S.user && S.user.id === user.id) return;
+  if (LS.get("owner", null) && LS.get("owner", null) !== user.id) { S.data = blank(); S.pending = false; }
+  S.user = user; S.local = false; LS.set("owner", user.id); LS.set("local", false);
+  if (channel) sb.removeChannel(channel);
+  channel = sb.channel("hb-" + user.id).on("postgres_changes", { event: "*", schema: "public", table: "homebar", filter: "user_id=eq." + user.id }, p => { if (p.new && p.new.data && !S.pending) { S.data = Object.assign(blank(), p.new.data); persist(); softRender(); } }).subscribe();
+  render(); pull(); loadMoney();
+}
+// Money📖 가계부 설정 (카드·카테고리 이름)
+async function loadMoney(){
+  if (!sb || !S.user) return;
+  const { data } = await sb.from("settings").select("data").maybeSingle();
+  if (data && data.data) S.money = { cards: (data.data.cards || []).map(c => c.name), cats: (data.data.cats || []).filter(c => c.group !== "save") };
+}
+async function addMoneyExpense(item, p){
+  if (!sb || !S.user) return false;
+  const { error } = await sb.from("transactions").insert({ id: uid(), user_id: S.user.id, d: p.date, type: "out", cat: S.data.money.cat || "food", amt: p.price, memo: `🍸 ${item.name}`.slice(0, 60), method: S.data.money.method || "", fixed_id: null, sample: false, deleted: false });
+  if (error) { toast("가계부에 넣지 못했어요: " + error.message); return false; }
+  return true;
+}
+
+// ---------- 화면 ----------
+const TABS = [["inv", "🍾", "재고"], ["rec", "✨", "오늘 뭐 마실까"], ["book", "📖", "레시피"], ["price", "💰", "가격"]];
+function renderTabs(){ $("#tabbar").innerHTML = TABS.map(([k, i, l]) => `<button data-view="${k}" aria-current="${S.view === k}"><span>${i}</span><span>${l}</span></button>`).join(""); }
+const items = () => S.data.items;
+const bottleLevel = it => isTracked(it.kind) ? Math.max(0, Math.min(1, (Number(it.remaining) || 0) / (Number(it.volume) || 1))) : null;
+
+function viewInv(){
+  const its = items();
+  if (!its.length) return `<h1>내 홈바</h1><p class="lead">가지고 있는 술과 재료를 등록하면, 지금 만들 수 있는 칵테일을 찾아줘요.</p>
+    <section class="sheet empty"><strong>아직 등록한 술이 없어요</strong><p class="note" style="margin:6px 0 16px">오른쪽 아래 + 를 눌러 첫 병을 등록해 보세요.<br>라벨 사진을 찍으면 AI가 이름·용량·도수를 채워줘요.</p><button class="btn primary" data-act="add">+ 술·재료 추가</button></section>`;
+  const tracked = its.filter(i => isTracked(i.kind)), pantry = its.filter(i => !isTracked(i.kind));
+  const makeable = RECIPES.filter(r => check(r, its).ok).length;
+  const out = groupOrder(tracked).map(([g, label, list]) => `<div class="group-title">${label} · ${list.length}</div><div class="shelf">${list.map(it => {
+    const lv = bottleLevel(it), ppm = perMl(it.price, it.volume);
+    return `<button class="bottle" data-edit="${esc(it.id)}"><span class="kind">${esc(kindLabel(it.kind))}${it.abv ? ` · ${esc(it.abv)}%` : ""}</span><b>${esc(it.name)}</b>
+      <div class="level ${lv < .15 ? "low" : ""}"><i style="width:${lv * 100}%"></i></div>
+      <span class="meta"><span class="num">${Math.round(it.remaining || 0)} / ${it.volume}ml</span><span>${ppm ? `한 잔 ${won(ppm * SHOT)}` : ""}</span></span></button>`;
+  }).join("")}</div>`).join("");
+  const pantryHtml = pantry.length ? `<div class="group-title">탄산·주스·시럽·가니쉬 <span class="note">(눌러서 있음/다 씀)</span></div><div class="pantry">${pantry.map(it => `<button class="${it.have === false ? "out" : ""}" data-toggle="${esc(it.id)}">${esc(it.name || kindLabel(it.kind))}</button>`).join("")}<button data-act="add">+ 추가</button></div>` : "";
+  return `<h1>내 홈바</h1><p class="lead">술 ${tracked.length}병 · 재료 ${pantry.length}개 · 지금 만들 수 있는 칵테일 <b style="color:var(--amber-2)">${makeable}개</b></p>${out}${pantryHtml}`;
+}
+function groupOrder(list){ return GROUPS.map(([g, label]) => [g, label, list.filter(i => (KINDS[i.kind] || [])[1] === g)]).filter(x => x[2].length); }
+
+function recipeCard(r, its){
+  const c = check(r, its);
+  const ingHtml = r.ings.map(g => {
+    const use = c.uses.find(u => u.k === g.k);
+    const miss = !use && !g.opt;
+    let pickSel = "";
+    if (use && use.items.length > 1 && isTracked(use.sub || g.k)) {
+      const cur = S.pick[r.id + "|" + g.k] || use.items[0].id;
+      pickSel = `<select data-pick="${esc(r.id + "|" + g.k)}" aria-label="쓸 병">${use.items.map(it => `<option value="${esc(it.id)}" ${it.id === cur ? "selected" : ""}>${esc(it.name)}</option>`).join("")}</select>`;
+    } else if (use && isTracked(use.sub || g.k)) pickSel = `<span class="note">${esc(use.items[0].name)}</span>`;
+    return `<li class="${miss ? "miss" : g.opt ? "opt" : ""}"><span>${esc(kindLabel(g.k))}${use && use.sub ? ` <span class="note">→ ${esc(kindLabel(use.sub))}로 대체</span>` : ""}${g.note ? ` <span class="note">${esc(g.note)}</span>` : ""}${miss ? " · 없음" : g.opt && !use ? " · 선택" : ""} ${pickSel}</span><span class="ml">${g.ml ? g.ml + "ml" : ""}</span></li>`;
+  }).join("");
+  const cost = c.ok ? c.uses.reduce((a, u) => { const it = its.find(x => x.id === (S.pick[r.id + "|" + u.k] || u.items[0].id)) || u.items[0]; const p = perMl(it.price, it.volume); return a + (p && u.ml ? p * u.ml : 0); }, 0) : 0;
+  return `<article class="rcard"><header><div><h3>${esc(r.name)}</h3><div class="en">${esc(r.en)} · ${esc(r.glass)}</div></div>${c.ok ? `<span class="pill ok">만들 수 있어요</span>` : c.missing.length === 1 ? `<span class="pill warn">${esc(c.missing[0].label)}만 있으면</span>` : `<span class="pill bad">${c.missing.length}개 부족</span>`}</header>
+    <ul class="ings">${ingHtml}</ul><p class="method">${esc(r.method)}</p>
+    <div class="row" style="justify-content:space-between"><div class="tags">${r.tags.slice(0, 3).map(t => `<span>${esc(t)}</span>`).join("")}</div>${c.ok ? `<span class="row">${cost ? `<span class="note">한 잔 약 ${won(cost)}</span>` : ""}<button class="btn sm primary" data-make="${esc(r.id)}">만들었어요</button></span>` : ""}</div></article>`;
+}
+function viewRec(){
+  const its = items();
+  const scored = RECIPES.map(r => ({ r, c: check(r, its), s: score(r, S.mood, S.food) }));
+  const can = scored.filter(x => x.c.ok).sort((a, b) => b.s - a.s);
+  const one = scored.filter(x => x.c.missing.length === 1).sort((a, b) => b.s - a.s).slice(0, 6);
+  const top = S.mood || S.food ? can.filter(x => x.s > 0) : can;
+  return `<h1>오늘 뭐 마실까</h1><p class="lead">기분이나 안주를 고르면 지금 있는 재료로 만들 수 있는 것만 골라줘요.</p>
+    <section class="sheet grid">
+      <div><div class="label" style="margin-bottom:8px">기분</div><div class="chips">${MOODS.map(m => `<button data-mood="${esc(m)}" aria-pressed="${S.mood === m}">${esc(m)}</button>`).join("")}</div></div>
+      <div><div class="label" style="margin-bottom:8px">안주</div><div class="chips">${FOODS.map(f => `<button data-food="${esc(f)}" aria-pressed="${S.food === f}">${esc(f)}</button>`).join("")}</div></div>
+    </section>
+    <section class="ai-box" style="margin-top:14px">
+      <div class="row" style="justify-content:space-between"><b>✦ AI 바텐더</b><span class="note">내 재고만 보고 추천해요</span></div>
+      <div class="ai-ask"><input id="aiQ" placeholder="${esc(S.food ? `${S.food}에 어울리는 하이볼 추천해줘` : "예: 족발에 어울리는 하이볼 추천해줘")}" value="${esc(S.ai.q)}" maxlength="300"><button class="btn primary" data-act="askAI" ${S.ai.busy || !sb || !S.user ? "disabled" : ""}>${S.ai.busy ? "…" : "물어보기"}</button></div>
+      ${!sb || !S.user ? `<p class="note" style="margin:0">AI 바텐더는 로그인하면 쓸 수 있어요.</p>` : ""}
+      ${S.ai.text || S.ai.busy ? `<div class="ai-answer" id="aiA">${md(S.ai.text) || `<span class="typing"><i></i><i></i><i></i></span>`}</div>` : ""}
+    </section>
+    <h2 style="margin-top:22px">${S.mood || S.food ? "딱 맞는 것" : "지금 만들 수 있어요"} <small>${top.length}개</small></h2>
+    ${top.length ? `<div class="recipes">${top.map(x => recipeCard(x.r, its)).join("")}</div>` : `<section class="sheet empty"><strong>${its.length ? "조건에 맞는 칵테일이 없어요" : "재고를 먼저 등록해 주세요"}</strong>${its.length ? "다른 기분·안주를 고르거나 AI 바텐더에게 물어보세요." : ""}</section>`}
+    ${one.length ? `<h2 style="margin-top:22px">하나만 사면 돼요 <small>장보기 참고</small></h2><div class="recipes">${one.map(x => recipeCard(x.r, its)).join("")}</div>` : ""}`;
+}
+function viewBook(){
+  const its = items(), q = S.q.trim().toLowerCase();
+  let list = RECIPES.map(r => ({ r, c: check(r, its) }));
+  if (S.onlyMake) list = list.filter(x => x.c.ok);
+  if (q) list = list.filter(x => (x.r.name + x.r.en + x.r.ings.map(g => kindLabel(g.k)).join("")).toLowerCase().includes(q));
+  return `<h1>레시피</h1><p class="lead">기본 레시피 ${RECIPES.length}개. 비율은 한 잔 기준이에요.</p>
+    <div class="row" style="margin-bottom:14px"><div class="field" style="flex:1;min-width:180px"><input id="bookQ" placeholder="이름·재료로 찾기 (예: 진, 라임)" value="${esc(S.q)}"></div><label class="switch" for="onlyMake"><input type="checkbox" id="onlyMake" ${S.onlyMake ? "checked" : ""}><span>만들 수 있는 것만</span></label></div>
+    ${list.length ? `<div class="recipes">${list.map(x => recipeCard(x.r, its)).join("")}</div>` : `<section class="sheet empty"><strong>찾는 레시피가 없어요</strong>${S.onlyMake ? "'만들 수 있는 것만'을 끄면 전체를 볼 수 있어요." : ""}</section>`}`;
+}
+function viewPrice(){
+  const its = items().filter(i => (i.purchases || []).length || i.price);
+  const all = items().flatMap(i => (i.purchases || []).map(p => ({ ...p, name: i.name })));
+  const y = today().slice(0, 4), m = today().slice(0, 7);
+  const sumY = all.filter(p => p.date.startsWith(y)).reduce((a, p) => a + p.price, 0), sumM = all.filter(p => p.date.startsWith(m)).reduce((a, p) => a + p.price, 0);
+  const rows = its.map(i => {
+    const ps = (i.purchases || []).map(p => ({ ...p, ppm: perMl(p.price, p.volume) })).filter(p => p.ppm);
+    const last = ps[ps.length - 1], best = ps.reduce((a, p) => !a || p.ppm < a.ppm ? p : a, null);
+    const ppm = last ? last.ppm : perMl(i.price, i.volume);
+    return { i, ppm, best, last, n: ps.length };
+  }).sort((a, b) => (a.ppm || 0) - (b.ppm || 0));
+  return `<h1>가격</h1><p class="lead">구매 기록으로 ml당 가격을 계산해서, 다음에 살 때 비교 기준으로 써요.</p>
+    <div class="grid g2"><section class="sheet stat"><span class="note">이번 달 술값</span><b class="num">${won(sumM)}</b></section><section class="sheet stat"><span class="note">${y}년 술값</span><b class="num">${won(sumY)}</b></section></div>
+    <section class="sheet" style="margin-top:14px"><h2>병별 단가 <small>한 잔 = ${SHOT}ml</small></h2>
+    ${rows.length ? `<div class="tablewrap"><table><thead><tr><th>술</th><th class="n">ml당</th><th class="n">한 잔</th><th class="n">최저가 기록</th></tr></thead><tbody>${rows.map(({ i, ppm, best, n }) => `<tr data-edit="${esc(i.id)}" style="cursor:pointer"><td><b>${esc(i.name)}</b><div class="note">${esc(kindLabel(i.kind))} · ${i.volume}ml · 구매 ${n}번</div></td><td class="n num">${ppm ? ppm.toFixed(1) + "원" : "—"}</td><td class="n num">${ppm ? won(ppm * SHOT) : "—"}</td><td class="n">${best ? `<span class="num">${won(best.price)}</span><div class="note">${esc(best.store || "")} ${esc(best.date.slice(2).replace(/-/g, "."))}</div>` : "—"}</td></tr>`).join("")}</tbody></table></div>`
+      : `<p class="note">술을 등록할 때 가격을 넣거나, 병을 눌러 구매 기록을 추가하면 여기서 비교해요.</p>`}
+    </section>
+    <p class="note">다음에 살 때 이 표의 'ml당' 가격보다 싸면 이득이에요. 용량이 달라도(700ml·1L) ml당으로 바로 비교할 수 있어요.</p>`;
+}
+function md(text){
+  const lines = esc(text).split("\n"); let html = "", list = null;
+  const inline = s => s.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+  const close = () => { if (list) { html += `</${list}>`; list = null; } };
+  for (const l of lines) { let m;
+    if ((m = l.match(/^\s*[-•*]\s+(.*)/))) { if (list !== "ul") { close(); html += "<ul>"; list = "ul"; } html += `<li>${inline(m[1])}</li>`; }
+    else if ((m = l.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== "ol") { close(); html += "<ol>"; list = "ol"; } html += `<li>${inline(m[1])}</li>`; }
+    else if ((m = l.match(/^#{1,4}\s+(.*)/))) { close(); html += `<h4>${inline(m[1])}</h4>`; }
+    else if (!l.trim()) close(); else { close(); html += `<p>${inline(l)}</p>`; } }
+  close(); return html;
+}
+
+// ---------- 모달: 술·재료 추가/수정, 설정 ----------
+let MOD = null;
+function kindOptions(sel){ return GROUPS.map(([g, label]) => `<optgroup label="${label}">${Object.entries(KINDS).filter(([, v]) => v[1] === g).map(([k, v]) => `<option value="${k}" ${k === sel ? "selected" : ""}>${esc(v[0])}</option>`).join("")}</optgroup>`).join(""); }
+function openItem(id){
+  const it = id ? items().find(i => i.id === id) : null;
+  MOD = { type: "item", id: it ? it.id : null, d: it ? JSON.parse(JSON.stringify(it)) : { kind: "whisky", name: "", volume: 700, remaining: 700, abv: "", price: 0, purchases: [], have: true }, busy: false, addBuy: !it };
+  renderModal();
+}
+function renderModal(){
+  const root = $("#modalRoot");
+  if (!MOD) { root.innerHTML = ""; return; }
+  if (MOD.type === "settings") {
+    const m = S.data.money, mo = S.money;
+    root.innerHTML = `<div class="modal" data-act="close"><div class="box"><div class="row" style="justify-content:space-between"><b style="font-size:17px">설정</b><button class="btn sm" data-act="close">닫기</button></div>
+      <p class="note" style="margin:0">${S.user ? `로그인: ${esc(S.user.email || "")}` : "로그인하지 않았어요. 이 기기에만 저장돼요."}</p>
+      <div class="sheet" style="background:var(--sunk);box-shadow:none;display:grid;gap:12px"><b>Money📖 가계부 연동</b>
+        <label class="switch" for="m-on"><input type="checkbox" id="m-on" ${m.enabled ? "checked" : ""}><span>술을 살 때 가계부 지출로도 기록</span></label>
+        ${mo ? `<div class="grid g2"><div class="field"><label class="label" for="m-cat">카테고리</label><select id="m-cat">${mo.cats.map(c => `<option value="${esc(c.id)}" ${c.id === m.cat ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></div>
+        <div class="field"><label class="label" for="m-method">결제 카드</label><select id="m-method"><option value="">선택 안 함</option>${[...mo.cards, "현금", "계좌이체"].map(c => `<option ${c === m.method ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div></div>` : `<p class="note" style="margin:0">로그인하면 Money📖의 카드·카테고리를 불러와요.</p>`}
+      </div>
+      ${S.status === "error" ? `<p class="err">${esc(S.err || "")}</p>` : ""}
+      <div class="row">${S.user ? `<button class="btn danger" data-act="logout">로그아웃</button>` : sb ? `<button class="btn primary" data-act="goLogin">로그인</button>` : ""}<a class="btn" href="../moneybook/" style="text-decoration:none">Money📖 열기</a></div>
+    </div></div>`;
+    return;
+  }
+  const d = MOD.d, tracked = isTracked(d.kind), ppm = perMl(d.price, d.volume);
+  root.innerHTML = `<div class="modal" data-act="close"><div class="box" role="dialog" aria-label="술·재료">
+    <div class="row" style="justify-content:space-between"><b style="font-size:17px">${MOD.id ? "수정" : "술·재료 추가"}</b><button class="btn sm" data-act="close">닫기</button></div>
+    ${sb && S.user ? `<label class="btn teal" for="lbl-photo" style="text-align:center">${MOD.busy ? "AI가 라벨을 읽는 중…" : "📷 라벨 사진으로 채우기"}<input id="lbl-photo" type="file" accept="image/*" hidden></label>` : ""}
+    <div class="grid g2">
+      <div class="field"><label class="label" for="it-kind">종류</label><select id="it-kind">${kindOptions(d.kind)}</select></div>
+      <div class="field"><label class="label" for="it-name">이름</label><input id="it-name" value="${esc(d.name)}" placeholder="${esc(tracked ? "예: 짐빔 화이트" : kindLabel(d.kind))}" maxlength="40"></div>
+      ${tracked ? `<div class="field"><label class="label" for="it-vol">용량(ml)</label><input id="it-vol" inputmode="numeric" value="${d.volume || ""}"></div>
+      <div class="field"><label class="label" for="it-abv">도수(%)</label><input id="it-abv" inputmode="decimal" value="${esc(d.abv)}"></div>` : ""}
+    </div>
+    ${tracked ? `<div class="field"><label class="label" for="it-rem">남은 양 <b id="remOut" style="color:var(--amber-2)">${Math.round(d.remaining || 0)}ml (${Math.round(bottleLevel(d) * 100)}%)</b></label><input type="range" class="slider" id="it-rem" min="0" max="${d.volume || 700}" step="5" value="${d.remaining || 0}"><div class="row">${[1, .75, .5, .25, 0].map(f => `<button class="btn sm" type="button" data-lvl="${f}">${f === 1 ? "가득" : f === 0 ? "다 씀" : f * 100 + "%"}</button>`).join("")}</div></div>`
+      : `<label class="switch" for="it-have"><input type="checkbox" id="it-have" ${d.have !== false ? "checked" : ""}><span>지금 있어요</span></label>`}
+    ${tracked ? `<div class="sheet" style="background:var(--sunk);box-shadow:none;display:grid;gap:10px"><div class="row" style="justify-content:space-between"><b>구매 기록</b>${ppm ? `<span class="note">ml당 ${ppm.toFixed(1)}원 · 한 잔 ${won(ppm * SHOT)}</span>` : ""}</div>
+      ${(d.purchases || []).slice().reverse().map(p => `<div class="purch"><span>${esc(p.date)} · ${esc(p.store || "")}</span><span class="num">${won(p.price)} <span class="note">(${p.volume}ml)</span></span></div>`).join("") || `<p class="note" style="margin:0">아직 구매 기록이 없어요.</p>`}
+      ${MOD.addBuy ? `<div class="grid g2"><div class="field"><label class="label" for="bp-price">산 가격</label><input id="bp-price" inputmode="numeric" placeholder="예: 32,000"></div><div class="field"><label class="label" for="bp-store">산 곳</label><input id="bp-store" placeholder="예: 트레이더스" maxlength="20"></div><div class="field"><label class="label" for="bp-date">날짜</label><input id="bp-date" type="date" value="${today()}"></div></div>
+        ${S.user && S.data.money.enabled ? `<p class="note" style="margin:0">저장하면 Money📖 가계부에도 지출로 기록돼요 (설정에서 끌 수 있어요).</p>` : ""}` : `<button class="btn sm" data-act="addBuy" type="button">+ 새로 산 기록 추가</button>`}
+    </div>` : ""}
+    <div class="row" style="justify-content:space-between">${MOD.id ? `<button class="btn danger" data-act="delItem">삭제</button>` : "<span></span>"}<button class="btn primary" data-act="saveItem" style="min-width:120px">저장</button></div>
+  </div></div>`;
+}
+function readItemForm(){
+  const d = MOD.d;
+  d.kind = $("#it-kind").value; d.name = $("#it-name").value.trim();
+  if (isTracked(d.kind)) {
+    if ($("#it-vol")) d.volume = parseAmt($("#it-vol").value) || KINDS[d.kind][2];
+    if ($("#it-abv")) d.abv = $("#it-abv").value.trim();
+    if ($("#it-rem")) d.remaining = Math.min(d.volume, Number($("#it-rem").value));
+  } else if ($("#it-have")) d.have = $("#it-have").checked;
+}
+async function saveItem(){
+  readItemForm();
+  const d = MOD.d;
+  if (!d.name) d.name = kindLabel(d.kind);
+  let buy = null;
+  if (MOD.addBuy && $("#bp-price")) {
+    const price = parseAmt($("#bp-price").value);
+    if (price) { buy = { id: uid(), date: $("#bp-date").value || today(), price, volume: d.volume, store: $("#bp-store").value.trim() }; d.purchases = [...(d.purchases || []), buy]; d.price = price; if (!MOD.id) d.remaining = d.volume; }
+  }
+  if (MOD.id) { const i = items().findIndex(x => x.id === MOD.id); S.data.items[i] = d; }
+  else S.data.items.push({ ...d, id: uid() });
+  const name = d.name; MOD = null; renderModal(); render(); save();
+  if (buy && S.user && S.data.money.enabled) { if (await addMoneyExpense(d, buy)) toast(`${name} 저장 · 가계부에 ${won(buy.price)} 지출 기록`); }
+  else toast(`${name} 저장했어요`);
+}
+async function readLabel(file){
+  MOD.busy = true; renderModal();
+  try {
+    const url = await new Promise((res, rej) => { const u = URL.createObjectURL(file), img = new Image(); img.onload = () => { const s = Math.min(1, 1024 / Math.max(img.width, img.height)); const c = document.createElement("canvas"); c.width = img.width * s; c.height = img.height * s; c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u); res(c.toDataURL("image/jpeg", .85)); }; img.onerror = () => rej(new Error("사진을 열지 못했어요")); img.src = u; });
+    const { data } = await sb.auth.getSession();
+    const r = await fetch(CFG.supabaseUrl + "/functions/v1/ai", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + data.session.access_token, apikey: CFG.supabaseAnonKey }, body: JSON.stringify({ mode: "label", images: [url], kinds: Object.keys(KINDS) }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || "라벨을 읽지 못했어요");
+    const x = j.result || {};
+    if (x.kind && KINDS[x.kind]) MOD.d.kind = x.kind;
+    if (x.name) MOD.d.name = String(x.name).slice(0, 40);
+    if (Number(x.volume_ml)) { MOD.d.volume = Number(x.volume_ml); MOD.d.remaining = MOD.d.volume; }
+    if (x.abv) MOD.d.abv = String(x.abv).replace(/[^\d.]/g, "");
+    toast("라벨을 읽었어요. 내용을 확인해 주세요");
+  } catch (e) { toast(e.message); }
+  MOD.busy = false; renderModal();
+}
+
+// ---------- AI 바텐더 ----------
+async function askAI(){
+  const q = ($("#aiQ").value || "").trim() || (S.food ? `${S.food}에 어울리는 하이볼 추천해줘` : "지금 재고로 만들 수 있는 칵테일 추천해줘");
+  S.ai = { text: "", busy: true, q }; render();
+  const inv = items().map(i => isTracked(i.kind) ? `${kindLabel(i.kind)}: ${i.name} (남은 ${Math.round(i.remaining || 0)}ml${i.abv ? `, ${i.abv}%` : ""})` : `${kindLabel(i.kind)}${i.name && i.name !== kindLabel(i.kind) ? `: ${i.name}` : ""}${i.have === false ? " (다 씀)" : ""}`);
+  const can = RECIPES.filter(r => check(r, items()).ok).map(r => `${r.name}: ${r.ings.filter(g => g.ml).map(g => `${kindLabel(g.k)} ${g.ml}ml`).join(", ")}`);
+  const ctx = JSON.stringify({ 재고: inv, 앱이_찾은_만들수있는_레시피: can, 기분: S.mood, 안주: S.food });
+  try {
+    const { data } = await sb.auth.getSession();
+    const res = await fetch(CFG.supabaseUrl + "/functions/v1/ai", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + data.session.access_token, apikey: CFG.supabaseAnonKey }, body: JSON.stringify({ mode: "bar", messages: [{ role: "user", content: q }], context: ctx }) });
+    if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.error || "AI에 연결하지 못했어요"); }
+    const reader = res.body.getReader(), dec = new TextDecoder(); let buf = "", t = 0;
+    for (;;) { const { value, done } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true }); const lines = buf.split("\n"); buf = lines.pop();
+      for (const l of lines) { const s = l.trim(); if (!s.startsWith("data:") || s.includes("[DONE]")) continue; try { const j = JSON.parse(s.slice(5)); const c = j.choices?.[0]?.delta?.content; if (c) S.ai.text += c; } catch (e) {} }
+      if (Date.now() - t > 80) { t = Date.now(); const el = $("#aiA"); if (el) el.innerHTML = md(S.ai.text) || `<span class="typing"><i></i><i></i><i></i></span>`; } }
+  } catch (e) { S.ai.text = "⚠️ " + e.message; }
+  S.ai.busy = false; render();
+}
+
+// ---------- 공통 ----------
+function viewAuth(){
+  return `<div class="auth"><div class="sheet"><img src="icons/icon-192.png" alt=""><div><h1 style="margin:0">Home Bar🍸</h1><p class="note" style="margin:4px 0 0">Money📖과 같은 계정으로 로그인해요.</p></div>
+    <form class="grid" onsubmit="return false"><div class="field"><label class="label" for="au-email">이메일</label><input id="au-email" type="email" autocomplete="email" autocapitalize="off"></div>
+    <div class="field"><label class="label" for="au-pw">비밀번호</label><input id="au-pw" type="password" autocomplete="current-password"></div>
+    ${S.authErr ? `<p class="err">${esc(S.authErr)}</p>` : ""}<button class="btn primary" data-act="login" type="submit">로그인</button></form>
+    <button class="btn sm" data-act="useLocal" style="justify-self:start">로그인 없이 이 기기에서만 쓰기</button></div></div>`;
+}
+let renderPending = false;
+function softRender(){ const a = document.activeElement; if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) && !MOD) { renderPending = true; return; } if (!MOD) render(); else renderPending = true; }
+document.addEventListener("focusout", () => { if (renderPending && !MOD) setTimeout(() => { renderPending = false; render(); }, 0); });
+function render(){
+  const needAuth = sb && !S.user && !S.local && S.booted;
+  $("#app").hidden = !!needAuth; $("#tabbar").hidden = !!needAuth;
+  $("#authRoot").innerHTML = needAuth ? viewAuth() : "";
+  if (needAuth) return;
+  renderTabs(); paintSync();
+  const V = { inv: viewInv, rec: viewRec, book: viewBook, price: viewPrice };
+  $("#main").innerHTML = (V[S.view] || viewInv)();
+  let fab = $("#fab");
+  if (!fab) { fab = document.createElement("button"); fab.id = "fab"; fab.className = "fab"; fab.setAttribute("aria-label", "술·재료 추가"); fab.textContent = "+"; fab.dataset.act = "add"; document.body.appendChild(fab); }
+  fab.hidden = S.view !== "inv" || !items().length;
+}
+
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-act],[data-view],[data-edit],[data-toggle],[data-mood],[data-food],[data-make],[data-lvl]");
+  if (!b) return;
+  const d = b.dataset;
+  if (d.view) { S.view = d.view; render(); window.scrollTo(0, 0); return; }
+  if (d.edit) { openItem(d.edit); return; }
+  if (d.toggle) { const it = items().find(i => i.id === d.toggle); if (it) { it.have = it.have === false; render(); save(); } return; }
+  if (d.mood) { S.mood = S.mood === d.mood ? null : d.mood; render(); return; }
+  if (d.food) { S.food = S.food === d.food ? null : d.food; render(); return; }
+  if (d.lvl) { readItemForm(); MOD.d.remaining = Math.round(MOD.d.volume * Number(d.lvl)); renderModal(); return; }
+  if (d.make) {
+    const r = RECIPES.find(x => x.id === d.make), c = check(r, items()); if (!c.ok) return;
+    const used = [];
+    for (const u of c.uses) { const k = u.sub || u.k; if (!isTracked(k) || !u.ml) continue; const it = items().find(x => x.id === (S.pick[r.id + "|" + u.k] || u.items[0].id)) || u.items[0]; it.remaining = Math.max(0, (it.remaining || 0) - u.ml); used.push(`${it.name} ${u.ml}ml`); }
+    S.data.history = [...(S.data.history || []), { date: today(), id: r.id, name: r.name }].slice(-200);
+    render(); save(); toast(`${r.name} 🍸 ${used.length ? used.join(", ") + " 차감" : ""}`); return;
+  }
+  switch (d.act) {
+    case "add": openItem(null); break;
+    case "close": if (e.target === b) { MOD = null; renderModal(); if (renderPending) { renderPending = false; render(); } } break;
+    case "saveItem": saveItem(); break;
+    case "delItem": { const name = MOD.d.name; S.data.items = items().filter(i => i.id !== MOD.id); MOD = null; renderModal(); render(); save(); toast(`${name} 삭제했어요`); break; }
+    case "addBuy": readItemForm(); MOD.addBuy = true; renderModal(); break;
+    case "settings": MOD = { type: "settings" }; renderModal(); break;
+    case "askAI": askAI(); break;
+    case "logout": try { await sb.auth.signOut(); } catch (err) {} S.user = null; S.local = false; LS.set("local", false); MOD = null; renderModal(); render(); break;
+    case "goLogin": S.local = false; LS.set("local", false); MOD = null; renderModal(); render(); break;
+    case "useLocal": S.local = true; LS.set("local", true); render(); break;
+    case "login": {
+      const email = $("#au-email").value.trim(), pw = $("#au-pw").value;
+      b.disabled = true; const { error } = await sb.auth.signInWithPassword({ email, password: pw });
+      if (error) { S.authErr = /Invalid login/i.test(error.message) ? "이메일 또는 비밀번호가 맞지 않아요." : error.message; render(); }
+      break;
+    }
+  }
+});
+document.addEventListener("input", e => {
+  const el = e.target;
+  if (el.id === "it-rem") { const v = Number(el.value), vol = MOD.d.volume || 1; $("#remOut").textContent = `${v}ml (${Math.round(v / vol * 100)}%)`; }
+  if (el.id === "bp-price") { const v = fmtAmt(el.value); if (v !== el.value) el.value = v; }
+  if (el.id === "bookQ") { S.q = el.value; const pos = el.selectionStart; render(); const n = $("#bookQ"); n.focus(); n.setSelectionRange(pos, pos); }
+});
+document.addEventListener("change", e => {
+  const el = e.target;
+  if (el.id === "it-kind") { readItemForm(); const k = MOD.d.kind; if (isTracked(k) && !MOD.id) { MOD.d.volume = KINDS[k][2]; MOD.d.remaining = KINDS[k][2]; } renderModal(); }
+  if (el.id === "it-vol") { readItemForm(); renderModal(); }
+  if (el.id === "lbl-photo") { const f = el.files && el.files[0]; el.value = ""; if (f) { readItemForm(); readLabel(f); } }
+  if (el.dataset.pick) { S.pick[el.dataset.pick] = el.value; render(); }
+  if (el.id === "onlyMake") { S.onlyMake = el.checked; render(); }
+  if (el.id === "m-on") { S.data.money.enabled = el.checked; save(); }
+  if (el.id === "m-cat") { S.data.money.cat = el.value; save(); }
+  if (el.id === "m-method") { S.data.money.method = el.value; save(); }
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && MOD) { MOD = null; renderModal(); }
+  if (e.key === "Enter" && e.target.id === "aiQ" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); askAI(); }
+});
+window.addEventListener("online", () => { flush(); pull(); });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { pull(); flush(); } });
+
+function boot(){
+  S.booted = !sb; render();
+  if (sb) {
+    sb.auth.onAuthStateChange((ev, session) => setTimeout(() => { S.booted = true; if (session && session.user) onLogin(session.user); else { S.user = null; render(); } }, 0));
+  }
+  if ("serviceWorker" in navigator) {
+    const had = !!navigator.serviceWorker.controller; let reloaded = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => { if (had && !reloaded && !MOD) { reloaded = true; location.reload(); } });
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
+  }
+}
+boot();
+})();
