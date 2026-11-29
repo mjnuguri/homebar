@@ -9,14 +9,14 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString
 const parseAmt = s => Number(String(s).replace(/[^\d]/g, "")) || 0;
 const fmtAmt = s => { const n = parseAmt(s); return n ? n.toLocaleString("ko-KR") : ""; };
 function toast(t){ const el = document.createElement("div"); el.className = "toast"; el.textContent = t; document.body.appendChild(el); setTimeout(() => el.remove(), 2400); }
-const { KINDS, GROUPS, RECIPES, MOODS, FOODS, kindLabel, isTracked, check, score, perMl } = window.HB;
+const { KINDS, GROUPS, RECIPES, MOODS, FOODS, kindLabel, isTracked, check, score, perMl, unlocks, bestBuys } = window.HB;
 const SHOT = 45;
 
 // ---------- 저장 (Supabase 한 줄 + 기기 캐시) ----------
 const CFG = window.MONEYBOOK_CONFIG || {};
 const sb = (CFG.supabaseUrl && CFG.supabaseAnonKey && window.supabase) ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true } }) : null;
 const LS = { get(k, d){ try { const v = localStorage.getItem("hb:" + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set(k, v){ try { localStorage.setItem("hb:" + k, JSON.stringify(v)); } catch (e) {} } };
-const blank = () => ({ items: [], history: [], money: { enabled: true, cat: "food", method: "" } });
+const blank = () => ({ items: [], history: [], wishlist: [], money: { enabled: true, cat: "food", method: "" } });
 const S = { view: "inv", data: LS.get("data", null) || blank(), user: null, local: LS.get("local", false), pending: LS.get("pending", false), status: "", mood: null, food: null, onlyMake: true, q: "", pick: {}, ai: { text: "", busy: false, q: "" }, money: null };
 let saveTimer = null, channel = null;
 function persist(){ LS.set("data", S.data); LS.set("pending", S.pending); }
@@ -64,7 +64,7 @@ async function addMoneyExpense(item, p){
 }
 
 // ---------- 화면 ----------
-const TABS = [["inv", "🍾", "재고"], ["rec", "✨", "오늘 뭐 마실까"], ["book", "📖", "레시피"], ["price", "💰", "가격"]];
+const TABS = [["inv", "🍾", "재고"], ["rec", "✨", "추천"], ["book", "📖", "레시피"], ["wish", "⭐", "위시"], ["price", "💰", "가격"]];
 function renderTabs(){ $("#tabbar").innerHTML = TABS.map(([k, i, l]) => `<button data-view="${k}" aria-current="${S.view === k}"><span>${i}</span><span>${l}</span></button>`).join(""); }
 const items = () => S.data.items;
 const bottleLevel = it => isTracked(it.kind) ? Math.max(0, Math.min(1, (Number(it.remaining) || 0) / (Number(it.volume) || 1))) : null;
@@ -152,6 +152,29 @@ function viewPrice(){
     </section>
     <p class="note">다음에 살 때 이 표의 'ml당' 가격보다 싸면 이득이에요. 용량이 달라도(700ml·1L) ml당으로 바로 비교할 수 있어요.</p>`;
 }
+const wishes = () => (S.data.wishlist = S.data.wishlist || []);
+function lowestPerMl(kind, name){
+  const ps = items().filter(i => i.kind === kind && (!name || i.name === name)).flatMap(i => (i.purchases || []).map(p => perMl(p.price, p.volume))).filter(Boolean);
+  return ps.length ? Math.min(...ps) : null;
+}
+function viewWish(){
+  const its = items(), list = wishes().slice().sort((a, b) => (b.priority || 1) - (a.priority || 1) || unlocks(b.kind, its).length - unlocks(a.kind, its).length);
+  const sugg = bestBuys(its, 6).filter(x => !wishes().some(w => w.kind === x.k));
+  const stars = n => "★★★".slice(0, n) + "☆☆☆".slice(0, 3 - n);
+  return `<h1>위시리스트</h1><p class="lead">사고 싶은 술을 모아두고, 사면 새로 만들 수 있는 칵테일을 미리 확인해요.</p>
+    <div class="row" style="margin-bottom:14px"><button class="btn primary" data-act="wishNew">+ 사고 싶은 술 추가</button></div>
+    ${list.length ? `<div class="recipes">${list.map(w => {
+      const un = unlocks(w.kind, its), low = lowestPerMl(w.kind);
+      const tppm = w.target && w.volume ? w.target / w.volume : null;
+      return `<article class="rcard wish"><header><div><h3>${esc(w.name || kindLabel(w.kind))}</h3><div class="en">${esc(kindLabel(w.kind))}${w.volume ? ` · ${w.volume}ml` : ""}</div></div><span class="stars" title="우선순위">${stars(w.priority || 1)}</span></header>
+        ${w.target ? `<div class="row" style="justify-content:space-between"><span class="note">목표가</span><b class="num">${won(w.target)}${tppm ? ` <span class="note">(ml당 ${tppm.toFixed(1)}원)</span>` : ""}</b></div>` : ""}
+        ${low ? `<div class="note">지금까지 산 ${esc(kindLabel(w.kind))} 최저 ml당 ${low.toFixed(1)}원${tppm ? (tppm <= low ? " · 목표가가 더 싸요 👍" : " · 예전보다 비싸요") : ""}</div>` : ""}
+        ${w.store || w.note ? `<div class="note">${esc([w.store, w.note].filter(Boolean).join(" · "))}</div>` : ""}
+        <div class="unlock ${un.length ? "" : "none"}">${un.length ? `사면 <b>${un.length}개</b> 새로 만들 수 있어요: ${esc(un.slice(0, 6).map(r => r.name).join(", "))}${un.length > 6 ? " 외" : ""}` : "새로 열리는 레시피는 없어요 (그대로 마시기 좋은 술)"}</div>
+        <div class="row" style="justify-content:flex-end"><button class="btn sm" data-wishedit="${esc(w.id)}">수정</button><button class="btn sm primary" data-wishbuy="${esc(w.id)}">샀어요</button></div></article>`;
+    }).join("")}</div>` : `<section class="sheet empty"><strong>위시리스트가 비어 있어요</strong>사고 싶은 술을 담아두면 마트·면세점에서 바로 확인할 수 있어요.</section>`}
+    ${sugg.length ? `<h2 style="margin-top:22px">사면 레시피가 가장 많이 열리는 재료 <small>내 재고 기준</small></h2><div class="sheet">${sugg.map(x => `<div class="sugg"><span><b>${esc(x.label)}</b> <span class="note">· ${x.count}개 레시피가 열려요</span></span><button class="btn sm" data-wishadd="${esc(x.k)}">위시에 담기</button></div>`).join("")}</div>` : ""}`;
+}
 function md(text){
   const lines = esc(text).split("\n"); let html = "", list = null;
   const inline = s => s.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
@@ -175,6 +198,24 @@ function openItem(id){
 function renderModal(){
   const root = $("#modalRoot");
   if (!MOD) { root.innerHTML = ""; return; }
+  if (MOD.type === "wish") {
+    const w = MOD.d, un = unlocks(w.kind, items());
+    root.innerHTML = `<div class="modal" data-act="close"><div class="box" role="dialog" aria-label="위시리스트">
+      <div class="row" style="justify-content:space-between"><b style="font-size:17px">${MOD.id ? "위시 수정" : "사고 싶은 술"}</b><button class="btn sm" data-act="close">닫기</button></div>
+      <div class="grid g2">
+        <div class="field"><label class="label" for="ws-kind">종류</label><select id="ws-kind">${kindOptions(w.kind)}</select></div>
+        <div class="field"><label class="label" for="ws-name">이름</label><input id="ws-name" value="${esc(w.name)}" placeholder="예: 탱커레이 넘버텐" maxlength="40"></div>
+        <div class="field"><label class="label" for="ws-target">목표가 (이 가격 이하면 사기)</label><input id="ws-target" inputmode="numeric" value="${w.target ? w.target.toLocaleString("ko-KR") : ""}" placeholder="예: 45,000"></div>
+        <div class="field"><label class="label" for="ws-vol">용량(ml)</label><input id="ws-vol" inputmode="numeric" value="${w.volume || ""}" placeholder="700"></div>
+        <div class="field"><label class="label" for="ws-store">어디서 살까</label><input id="ws-store" value="${esc(w.store || "")}" placeholder="예: 면세점, 트레이더스" maxlength="30"></div>
+        <div class="field"><label class="label" for="ws-note">메모</label><input id="ws-note" value="${esc(w.note || "")}" placeholder="예: 하이볼용, 선물용" maxlength="60"></div>
+      </div>
+      <div class="field"><span class="label">우선순위</span><div class="chips">${[[3, "꼭 사기 ★★★"], [2, "사고 싶음 ★★"], [1, "언젠가 ★"]].map(([n, l]) => `<button type="button" data-wprio="${n}" aria-pressed="${(w.priority || 1) === n}">${l}</button>`).join("")}</div></div>
+      <p class="note" style="margin:0">${un.length ? `사면 새로 만들 수 있는 칵테일 ${un.length}개: ${esc(un.slice(0, 8).map(r => r.name).join(", "))}` : "이 종류를 사도 새로 열리는 레시피는 없어요."}</p>
+      <div class="row" style="justify-content:space-between">${MOD.id ? `<button class="btn danger" data-act="wishDel">삭제</button>` : "<span></span>"}<button class="btn primary" data-act="wishSave" style="min-width:120px">저장</button></div>
+    </div></div>`;
+    return;
+  }
   if (MOD.type === "settings") {
     const m = S.data.money, mo = S.money;
     root.innerHTML = `<div class="modal" data-act="close"><div class="box"><div class="row" style="justify-content:space-between"><b style="font-size:17px">설정</b><button class="btn sm" data-act="close">닫기</button></div>
@@ -209,6 +250,16 @@ function renderModal(){
     <div class="row" style="justify-content:space-between">${MOD.id ? `<button class="btn danger" data-act="delItem">삭제</button>` : "<span></span>"}<button class="btn primary" data-act="saveItem" style="min-width:120px">저장</button></div>
   </div></div>`;
 }
+function readWishForm(){
+  const w = MOD.d;
+  w.kind = $("#ws-kind").value; w.name = $("#ws-name").value.trim(); w.target = parseAmt($("#ws-target").value); w.volume = parseAmt($("#ws-vol").value) || null;
+  w.store = $("#ws-store").value.trim(); w.note = $("#ws-note").value.trim();
+}
+function openWish(id, kind){
+  const w = id ? wishes().find(x => x.id === id) : null;
+  MOD = { type: "wish", id: w ? w.id : null, d: w ? { ...w } : { kind: kind || "gin", name: "", target: 0, volume: kind && KINDS[kind] ? KINDS[kind][2] || null : 700, priority: 2, store: "", note: "", added: today() } };
+  renderModal();
+}
 function readItemForm(){
   const d = MOD.d;
   d.kind = $("#it-kind").value; d.name = $("#it-name").value.trim();
@@ -229,6 +280,7 @@ async function saveItem(){
   }
   if (MOD.id) { const i = items().findIndex(x => x.id === MOD.id); S.data.items[i] = d; }
   else S.data.items.push({ ...d, id: uid() });
+  if (MOD.fromWish) S.data.wishlist = wishes().filter(w => w.id !== MOD.fromWish);
   const name = d.name; MOD = null; renderModal(); render(); save();
   if (buy && S.user && S.data.money.enabled) { if (await addMoneyExpense(d, buy)) toast(`${name} 저장 · 가계부에 ${won(buy.price)} 지출 기록`); }
   else toast(`${name} 저장했어요`);
@@ -287,7 +339,7 @@ function render(){
   $("#authRoot").innerHTML = needAuth ? viewAuth() : "";
   if (needAuth) return;
   renderTabs(); paintSync();
-  const V = { inv: viewInv, rec: viewRec, book: viewBook, price: viewPrice };
+  const V = { inv: viewInv, rec: viewRec, book: viewBook, wish: viewWish, price: viewPrice };
   $("#main").innerHTML = (V[S.view] || viewInv)();
   let fab = $("#fab");
   if (!fab) { fab = document.createElement("button"); fab.id = "fab"; fab.className = "fab"; fab.setAttribute("aria-label", "술·재료 추가"); fab.textContent = "+"; fab.dataset.act = "add"; document.body.appendChild(fab); }
@@ -295,11 +347,21 @@ function render(){
 }
 
 document.addEventListener("click", async e => {
-  const b = e.target.closest("[data-act],[data-view],[data-edit],[data-toggle],[data-mood],[data-food],[data-make],[data-lvl]");
+  const b = e.target.closest("[data-act],[data-view],[data-edit],[data-toggle],[data-mood],[data-food],[data-make],[data-lvl],[data-wishedit],[data-wishbuy],[data-wishadd],[data-wprio]");
   if (!b) return;
   const d = b.dataset;
   if (d.view) { S.view = d.view; render(); window.scrollTo(0, 0); return; }
   if (d.edit) { openItem(d.edit); return; }
+  if (d.wishedit) { openWish(d.wishedit); return; }
+  if (d.wishadd) { openWish(null, d.wishadd); return; }
+  if (d.wprio) { readWishForm(); MOD.d.priority = Number(d.wprio); renderModal(); return; }
+  if (d.wishbuy) {
+    const w = wishes().find(x => x.id === d.wishbuy); if (!w) return;
+    const vol = w.volume || (KINDS[w.kind] ? KINDS[w.kind][2] : 700);
+    MOD = { type: "item", id: null, fromWish: w.id, addBuy: true, busy: false, d: { kind: w.kind, name: w.name || kindLabel(w.kind), volume: vol, remaining: vol, abv: "", price: 0, purchases: [], have: true } };
+    renderModal(); const p = $("#bp-price"); if (p && w.target) p.value = w.target.toLocaleString("ko-KR"); const st = $("#bp-store"); if (st && w.store) st.value = w.store;
+    return;
+  }
   if (d.toggle) { const it = items().find(i => i.id === d.toggle); if (it) { it.have = it.have === false; render(); save(); } return; }
   if (d.mood) { S.mood = S.mood === d.mood ? null : d.mood; render(); return; }
   if (d.food) { S.food = S.food === d.food ? null : d.food; render(); return; }
@@ -313,6 +375,9 @@ document.addEventListener("click", async e => {
   }
   switch (d.act) {
     case "add": openItem(null); break;
+    case "wishNew": openWish(null); break;
+    case "wishSave": { readWishForm(); const w = MOD.d; if (!w.name) w.name = kindLabel(w.kind); if (MOD.id) { const i = wishes().findIndex(x => x.id === MOD.id); S.data.wishlist[i] = w; } else wishes().push({ ...w, id: uid() }); MOD = null; renderModal(); render(); save(); toast(`위시리스트에 ${w.name} 담았어요`); break; }
+    case "wishDel": S.data.wishlist = wishes().filter(x => x.id !== MOD.id); MOD = null; renderModal(); render(); save(); break;
     case "close": if (e.target === b) { MOD = null; renderModal(); if (renderPending) { renderPending = false; render(); } } break;
     case "saveItem": saveItem(); break;
     case "delItem": { const name = MOD.d.name; S.data.items = items().filter(i => i.id !== MOD.id); MOD = null; renderModal(); render(); save(); toast(`${name} 삭제했어요`); break; }
@@ -340,6 +405,8 @@ document.addEventListener("change", e => {
   const el = e.target;
   if (el.id === "it-kind") { readItemForm(); const k = MOD.d.kind; if (isTracked(k) && !MOD.id) { MOD.d.volume = KINDS[k][2]; MOD.d.remaining = KINDS[k][2]; } renderModal(); }
   if (el.id === "it-vol") { readItemForm(); renderModal(); }
+  if (el.id === "ws-kind") { readWishForm(); if (!MOD.id && KINDS[MOD.d.kind]) MOD.d.volume = KINDS[MOD.d.kind][2] || null; renderModal(); }
+  if (el.id === "ws-target") { el.value = fmtAmt(el.value); }
   if (el.id === "lbl-photo") { const f = el.files && el.files[0]; el.value = ""; if (f) { readItemForm(); readLabel(f); } }
   if (el.dataset.pick) { S.pick[el.dataset.pick] = el.value; render(); }
   if (el.id === "onlyMake") { S.onlyMake = el.checked; render(); }
