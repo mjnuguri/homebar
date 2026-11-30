@@ -160,3 +160,13 @@ td.n,th.n{text-align:right}
 .menu-ings b{color:var(--amber-2)}
 .menu-ings small{color:var(--muted);font-size:14px}
 .menu-method{font-size:17px;line-height:1.6;color:var(--ink)}
+
+/* Home & Living 냉장고 연동 */
+.fridge-box{display:grid;gap:10px;border:1px dashed rgba(79,179,169,.45);background:linear-gradient(135deg,rgba(79,179,169,.08),transparent)}
+.fridge-tog{display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px;cursor:pointer}
+.fridge-tog input{width:18px;height:18px;accent-color:var(--teal)}
+.fchip{display:inline-flex;align-items:center;gap:4px;border-radius:99px;padding:6px 12px;background:var(--teal-soft);color:var(--teal);font-size:13px;font-weight:600}
+.fchip small{color:var(--muted);font-weight:500}
+.anju-row{display:flex;justify-content:space-between;gap:10px;align-items:center;width:100%;padding:10px 0;border:0;border-bottom:1px solid var(--line);background:none;text-align:left;color:var(--ink)}
+.anju-row:last-of-type{border-bottom:0}
+.anju-row:hover b{color:var(--amber-2)}

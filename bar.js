@@ -198,8 +198,22 @@ function score(recipe, mood, food) {
   if (food && recipe.pair.includes(food)) s += 3;
   return s;
 }
+// Home & Living 냉장고 재료 이름 → 홈바 재료 종류 (Home Bar·Life Hub가 함께 써요)
+const FRIDGE_KIND = [
+  [/레몬\s*즙/, "lemon_juice"], [/라임\s*즙/, "lime_juice"], [/레몬/, "lemon"], [/라임/, "lime"],
+  [/오렌지\s*(주스|쥬스)/, "orange_juice"], [/자몽\s*(주스|쥬스)/, "grapefruit_juice"], [/크랜베리/, "cranberry"], [/파인애플\s*(주스|쥬스)/, "pineapple_juice"], [/토마토\s*(주스|쥬스)/, "tomato_juice"],
+  [/오렌지/, "orange"], [/민트/, "mint"], [/올리브/, "olive"],
+  [/탄산수|트레비|페리에|씨그램|스파클링\s*워터/, "soda"], [/토닉/, "tonic"], [/진저\s*에일/, "ginger_ale"], [/진저\s*비어/, "ginger_beer"],
+  [/콜라|코카|펩시/, "cola"], [/사이다|스프라이트|칠성/, "sprite"], [/에너지\s*드링크|레드불|핫식스|몬스터/, "energy"],
+  [/생크림|휘핑/, "cream"], [/우유/, "milk"], [/요구르트|야쿠르트/, "yogurt_drink"], [/콜드\s*브루|에스프레소/, "coffee"],
+  [/꿀/, "honey"], [/유자청/, "yuzu"], [/설탕/, "sugar"], [/소금/, "salt"],
+  [/막걸리/, "makgeolli"], [/맥주|카스|테라|켈리|하이네켄|칭따오|아사히|버드와이저/, "beer"], [/소주|참이슬|처음처럼|진로/, "soju"], [/와인/, "wine"],
+];
+const fridgeKind = name => { for (const [re, k] of FRIDGE_KIND) if (re.test(String(name || ""))) return k; return null; };
+// 냉장고 재료를 홈바 재고 형태로 (칵테일 판단용 가상 재고)
+const fridgeAsItems = list => (list || []).map(f => { const k = fridgeKind(f.name); if (!k || !KINDS[k]) return null; const vol = (KINDS[k][2] || 500) * Math.max(1, Math.round(Number(f.qty) || 1)); return { id: "fridge:" + f.id, kind: k, name: "🧊 " + f.name, volume: vol, remaining: vol, have: true, fridge: true }; }).filter(Boolean);
 const perMl = (price, volume) => price > 0 && volume > 0 ? price / volume : null;
 
-const api = { KINDS, GROUPS, SUBS, RECIPES, MOODS, FOODS, kindLabel, isTracked, inStock, check, score, perMl, unlocks, bestBuys };
+const api = { KINDS, GROUPS, SUBS, RECIPES, MOODS, FOODS, kindLabel, isTracked, inStock, check, score, perMl, unlocks, bestBuys, fridgeKind, fridgeAsItems };
 if (typeof module !== "undefined" && module.exports) module.exports = api; else root.HB = api;
 })(typeof window !== "undefined" ? window : globalThis);
